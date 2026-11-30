@@ -11,6 +11,8 @@ import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +28,8 @@ data class HidState(
     val hostAddress: String? = null,
     val connecting: Boolean = false,
     val error: String? = null,
+    /** Die letzten Diagnose-Meldungen (für die Fehlersuche in der UI). */
+    val log: List<String> = emptyList(),
 ) {
     val connected: Boolean get() = hostAddress != null && !connecting
 }
@@ -77,6 +81,12 @@ object HidController {
     private var hid: BluetoothHidDevice? = null
     private var host: BluetoothDevice? = null
     private var requestingProxy = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun log(msg: String) {
+        val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.GERMANY).format(java.util.Date())
+        _state.update { it.copy(log = (it.log + "$t $msg").takeLast(8)) }
+    }
 
     fun hasConnectPermission(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
@@ -104,6 +114,10 @@ object HidController {
 
         requestingProxy = true
         val ok = ad.getProfileProxy(app, profileListener, BluetoothProfile.HID_DEVICE)
+        log("getProfileProxy(HID_DEVICE) -> $ok")
+        mainHandler.postDelayed({
+            if (!_state.value.registered) log("Keine Registrierung nach 6 s (Proxy verbunden: ${hid != null})")
+        }, 6000)
         if (!ok) {
             requestingProxy = false
             _state.update { it.copy(error = "Bluetooth-HID wird von diesem Gerät nicht unterstützt") }
@@ -113,6 +127,7 @@ object HidController {
     /** Setzt das HID-Profil komplett zurück und registriert die Maus neu. */
     @Synchronized
     fun reinit(context: Context) {
+        log("reinit")
         hid?.let {
             try {
                 it.unregisterApp()
@@ -132,6 +147,7 @@ object HidController {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
             if (profile != BluetoothProfile.HID_DEVICE) return
             requestingProxy = false
+            log("Profil-Proxy verbunden")
             val device = proxy as BluetoothHidDevice
             hid = device
             val sdp = BluetoothHidDeviceAppSdpSettings(
@@ -142,6 +158,7 @@ object HidController {
                 DESCRIPTOR,
             )
             val started = device.registerApp(sdp, null, null, executor, hidCallback)
+            log("registerApp -> $started")
             if (!started) {
                 _state.update { it.copy(error = "Registrierung als Maus fehlgeschlagen") }
             }
@@ -149,6 +166,7 @@ object HidController {
 
         override fun onServiceDisconnected(profile: Int) {
             if (profile != BluetoothProfile.HID_DEVICE) return
+            log("Profil-Proxy getrennt")
             hid = null
             host = null
             requestingProxy = false
@@ -158,6 +176,7 @@ object HidController {
 
     private val hidCallback = object : BluetoothHidDevice.Callback() {
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
+            log("App-Status: registered=$registered")
             _state.update {
                 it.copy(
                     registered = registered,
@@ -170,6 +189,7 @@ object HidController {
 
         override fun onConnectionStateChanged(device: BluetoothDevice?, state: Int) {
             if (device == null) return
+            log("Verbindung ${nameOf(device)}: state=$state")
             when (state) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     host = device
@@ -197,6 +217,7 @@ object HidController {
         if (!_state.value.registered) return false
         _state.update { it.copy(hostName = nameOf(device), connecting = true, error = null) }
         val ok = h.connect(device)
+        log("connect(${nameOf(device)}) -> $ok")
         if (!ok) _state.update { it.copy(connecting = false, error = "Verbindung konnte nicht gestartet werden") }
         return ok
     }

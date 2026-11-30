@@ -201,6 +201,13 @@ private fun MainScreen(resumeTick: Int) {
                 else -> "Initialisiere …"
             }
             Text(status, fontWeight = FontWeight.Medium)
+            if (hid.log.isNotEmpty()) {
+                Text(
+                    "Diagnose:\n" + hid.log.joinToString("\n"),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                )
+            }
 
             if (!hid.bluetoothOn && HidController.hasConnectPermission(ctx)) {
                 OutlinedButton(
