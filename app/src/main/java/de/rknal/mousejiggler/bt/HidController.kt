@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHidDevice
+import android.bluetooth.BluetoothHidDeviceAppQosSettings
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 data class HidState(
@@ -85,7 +87,7 @@ object HidController {
 
     private fun log(msg: String) {
         val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.GERMANY).format(java.util.Date())
-        _state.update { it.copy(log = (it.log + "$t $msg").takeLast(8)) }
+        _state.update { it.copy(log = (it.log + "$t $msg").takeLast(14)) }
     }
 
     fun hasConnectPermission(context: Context): Boolean =
@@ -109,15 +111,13 @@ object HidController {
             return
         }
         val on = ad.isEnabled
+        if (_state.value.log.isEmpty()) log("${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         _state.update { it.copy(bluetoothOn = on, error = if (on) null else "Bluetooth ist ausgeschaltet") }
         if (!on || hid != null || requestingProxy) return
 
         requestingProxy = true
         val ok = ad.getProfileProxy(app, profileListener, BluetoothProfile.HID_DEVICE)
         log("getProfileProxy(HID_DEVICE) -> $ok")
-        mainHandler.postDelayed({
-            if (!_state.value.registered) log("Keine Registrierung nach 6 s (Proxy verbunden: ${hid != null})")
-        }, 6000)
         if (!ok) {
             requestingProxy = false
             _state.update { it.copy(error = "Bluetooth-HID wird von diesem Gerät nicht unterstützt") }
@@ -143,6 +143,51 @@ object HidController {
         init(context)
     }
 
+    /**
+     * Manche Bluetooth-Stacks (v. a. Samsung) bestätigen die Registrierung nur mit bestimmten
+     * Parametern. Deshalb werden bei ausbleibender Antwort nacheinander drei Varianten probiert:
+     *  0 = QoS gesetzt + Main-Executor, 1 = ohne QoS, 2 = QoS gesetzt + eigener Executor.
+     */
+    private fun registerWith(device: BluetoothHidDevice, variant: Int) {
+        val unreg = try { device.unregisterApp() } catch (e: Exception) { false }
+        log("unregisterApp -> $unreg")
+        mainHandler.postDelayed({ doRegister(device, variant) }, 400)
+    }
+
+    private fun doRegister(device: BluetoothHidDevice, variant: Int) {
+        if (hid !== device) return
+        val ctx = appContext ?: return
+        val sdp = BluetoothHidDeviceAppSdpSettings(
+            "Mouse Jiggler",
+            "Bluetooth-Maus",
+            "rknal",
+            BluetoothHidDevice.SUBCLASS1_MOUSE,
+            DESCRIPTOR,
+        )
+        val qos = if (variant == 1) null else BluetoothHidDeviceAppQosSettings(
+            BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT,
+            800, 9, 0, 11250, BluetoothHidDeviceAppQosSettings.MAX,
+        )
+        val exec: Executor = if (variant == 2) executor else ContextCompat.getMainExecutor(ctx)
+        val started = try {
+            device.registerApp(sdp, qos, qos, exec, hidCallback)
+        } catch (e: Exception) {
+            log("registerApp Fehler: ${e.javaClass.simpleName}")
+            false
+        }
+        log("registerApp(Variante $variant) -> $started")
+        if (!started) _state.update { it.copy(error = "Registrierung als Maus fehlgeschlagen") }
+        mainHandler.postDelayed({
+            if (hid !== device || _state.value.registered) return@postDelayed
+            if (variant < 2) {
+                log("Keine Antwort – probiere Variante ${variant + 1}")
+                registerWith(device, variant + 1)
+            } else {
+                log("Keine Registrierung – alle Varianten ohne Antwort")
+            }
+        }, 4000)
+    }
+
     private val profileListener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
             if (profile != BluetoothProfile.HID_DEVICE) return
@@ -150,18 +195,7 @@ object HidController {
             log("Profil-Proxy verbunden")
             val device = proxy as BluetoothHidDevice
             hid = device
-            val sdp = BluetoothHidDeviceAppSdpSettings(
-                "Mouse Jiggler",
-                "Bluetooth-Maus",
-                "rknal",
-                BluetoothHidDevice.SUBCLASS1_MOUSE,
-                DESCRIPTOR,
-            )
-            val started = device.registerApp(sdp, null, null, executor, hidCallback)
-            log("registerApp -> $started")
-            if (!started) {
-                _state.update { it.copy(error = "Registrierung als Maus fehlgeschlagen") }
-            }
+            registerWith(device, 0)
         }
 
         override fun onServiceDisconnected(profile: Int) {
