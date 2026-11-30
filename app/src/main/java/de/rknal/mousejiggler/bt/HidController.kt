@@ -110,6 +110,24 @@ object HidController {
         }
     }
 
+    /** Setzt das HID-Profil komplett zurück und registriert die Maus neu. */
+    @Synchronized
+    fun reinit(context: Context) {
+        hid?.let {
+            try {
+                it.unregisterApp()
+                adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, it)
+            } catch (e: Exception) {
+                // egal – wir bauen es gleich neu auf
+            }
+        }
+        hid = null
+        host = null
+        requestingProxy = false
+        _state.update { it.copy(registered = false, hostName = null, hostAddress = null, connecting = false) }
+        init(context)
+    }
+
     private val profileListener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
             if (profile != BluetoothProfile.HID_DEVICE) return
@@ -140,7 +158,13 @@ object HidController {
 
     private val hidCallback = object : BluetoothHidDevice.Callback() {
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
-            _state.update { it.copy(registered = registered, error = if (registered) null else it.error) }
+            _state.update {
+                it.copy(
+                    registered = registered,
+                    error = if (registered) null
+                    else "Maus-Profil nicht aktiv – evtl. blockiert eine andere Bluetooth-App oder das Gerät unterstützt es nicht",
+                )
+            }
             if (registered) reconnectLastHost()
         }
 

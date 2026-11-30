@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -248,17 +249,31 @@ private fun MainScreen(resumeTick: Int) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = hid.registered && !isCurrent) { HidController.connect(d) }
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(name)
-                    Text(
-                        if (isCurrent) "verbunden" else "verbinden",
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelLarge,
-                    )
+                    Text(name, modifier = Modifier.weight(1f).padding(end = 8.dp))
+                    if (isCurrent) {
+                        Text(
+                            "verbunden",
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    } else {
+                        Button(onClick = {
+                            if (!hid.registered) {
+                                HidController.reinit(ctx.applicationContext)
+                                Toast.makeText(
+                                    ctx,
+                                    "Maus-Profil wird neu gestartet – bitte in 2 Sekunden nochmal tippen",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            } else if (!HidController.connect(d)) {
+                                Toast.makeText(ctx, "Verbindung konnte nicht gestartet werden", Toast.LENGTH_LONG).show()
+                            }
+                        }) { Text("Verbinden") }
+                    }
                 }
             }
             TextButton(onClick = { refresh++ }) { Text("Liste aktualisieren") }
@@ -284,10 +299,31 @@ private fun MainScreen(resumeTick: Int) {
 
         // ------------------------------------------------ Timing
         SectionCard("Zeitverhalten") {
-            LabeledSlider(
-                "Intervall", "${settings.intervalSec} s",
-                settings.intervalSec.toFloat(), 1f..300f,
-            ) { update(settings.copy(intervalSec = it.roundToInt())) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (settings.intervalInMinutes) {
+                    OutlinedButton(onClick = {
+                        update(settings.copy(intervalInMinutes = false, intervalSec = settings.intervalSec.coerceAtMost(300)))
+                    }) { Text("Sekunden") }
+                    Button(onClick = {}) { Text("Minuten") }
+                } else {
+                    Button(onClick = {}) { Text("Sekunden") }
+                    OutlinedButton(onClick = {
+                        update(settings.copy(intervalInMinutes = true, intervalSec = (settings.intervalSec / 60).coerceAtLeast(1) * 60))
+                    }) { Text("Minuten") }
+                }
+            }
+            if (settings.intervalInMinutes) {
+                val minutes = (settings.intervalSec / 60).coerceAtLeast(1)
+                LabeledSlider(
+                    "Intervall (Bewegung alle …)", "$minutes min",
+                    minutes.toFloat(), 1f..120f,
+                ) { update(settings.copy(intervalSec = it.roundToInt() * 60)) }
+            } else {
+                LabeledSlider(
+                    "Intervall (Bewegung alle …)", "${settings.intervalSec} s",
+                    settings.intervalSec.toFloat(), 1f..300f,
+                ) { update(settings.copy(intervalSec = it.roundToInt())) }
+            }
 
             SwitchRow("Intervall zufällig variieren (±40 %)", settings.randomizeInterval) {
                 update(settings.copy(randomizeInterval = it))

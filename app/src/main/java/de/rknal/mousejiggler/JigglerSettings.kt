@@ -15,6 +15,8 @@ data class JigglerSettings(
     val pattern: Pattern = Pattern.BACK_AND_FORTH,
     /** Pause zwischen zwei Bewegungen in Sekunden. */
     val intervalSec: Int = 30,
+    /** Nur Anzeige: Intervall wird in Minuten statt Sekunden eingestellt. */
+    val intervalInMinutes: Boolean = false,
     /** Wenn aktiv, wird das Intervall pro Durchlauf um bis zu ±40 % variiert. */
     val randomizeInterval: Boolean = true,
     /** Größe der Bewegung in Pixeln. */
@@ -41,6 +43,7 @@ class SettingsRepo(context: Context) {
             pattern = runCatching { Pattern.valueOf(prefs.getString("pattern", d.pattern.name)!!) }
                 .getOrDefault(d.pattern),
             intervalSec = prefs.getInt("intervalSec", d.intervalSec),
+            intervalInMinutes = prefs.getBoolean("intervalInMinutes", d.intervalInMinutes),
             randomizeInterval = prefs.getBoolean("randomizeInterval", d.randomizeInterval),
             distancePx = prefs.getInt("distancePx", d.distancePx),
             stepsPerMove = prefs.getInt("stepsPerMove", d.stepsPerMove),
@@ -56,6 +59,7 @@ class SettingsRepo(context: Context) {
         prefs.edit()
             .putString("pattern", s.pattern.name)
             .putInt("intervalSec", s.intervalSec)
+            .putBoolean("intervalInMinutes", s.intervalInMinutes)
             .putBoolean("randomizeInterval", s.randomizeInterval)
             .putInt("distancePx", s.distancePx)
             .putInt("stepsPerMove", s.stepsPerMove)
