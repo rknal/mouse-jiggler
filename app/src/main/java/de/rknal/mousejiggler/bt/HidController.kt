@@ -1,0 +1,226 @@
+package de.rknal.mousejiggler.bt
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothHidDevice
+import android.bluetooth.BluetoothHidDeviceAppSdpSettings
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.util.concurrent.Executors
+
+data class HidState(
+    val bluetoothOn: Boolean = false,
+    /** HID-Profil ist verfügbar und die "Maus" ist beim System registriert. */
+    val registered: Boolean = false,
+    val hostName: String? = null,
+    val hostAddress: String? = null,
+    val connecting: Boolean = false,
+    val error: String? = null,
+) {
+    val connected: Boolean get() = hostAddress != null && !connecting
+}
+
+/**
+ * Lässt das Handy per Bluetooth wie eine Maus (HID-Gerät) auftreten.
+ * Läuft als Singleton, damit Activity und Service denselben Zustand teilen.
+ */
+@SuppressLint("MissingPermission")
+object HidController {
+
+    // Maus mit 3 Tasten, relativer X/Y-Bewegung und Scrollrad. Bericht: [Tasten, dx, dy, wheel]
+    private val DESCRIPTOR = byteArrayOf(
+        0x05, 0x01,             // Usage Page (Generic Desktop)
+        0x09, 0x02,             // Usage (Mouse)
+        0xA1.toByte(), 0x01,    // Collection (Application)
+        0x09, 0x01,             //   Usage (Pointer)
+        0xA1.toByte(), 0x00,    //   Collection (Physical)
+        0x05, 0x09,             //     Usage Page (Buttons)
+        0x19, 0x01,             //     Usage Minimum (1)
+        0x29, 0x03,             //     Usage Maximum (3)
+        0x15, 0x00,             //     Logical Minimum (0)
+        0x25, 0x01,             //     Logical Maximum (1)
+        0x95.toByte(), 0x03,    //     Report Count (3)
+        0x75, 0x01,             //     Report Size (1)
+        0x81.toByte(), 0x02,    //     Input (Data, Var, Abs)
+        0x95.toByte(), 0x01,    //     Report Count (1)
+        0x75, 0x05,             //     Report Size (5)
+        0x81.toByte(), 0x03,    //     Input (Const) - Padding
+        0x05, 0x01,             //     Usage Page (Generic Desktop)
+        0x09, 0x30,             //     Usage (X)
+        0x09, 0x31,             //     Usage (Y)
+        0x09, 0x38,             //     Usage (Wheel)
+        0x15, 0x81.toByte(),    //     Logical Minimum (-127)
+        0x25, 0x7F,             //     Logical Maximum (127)
+        0x75, 0x08,             //     Report Size (8)
+        0x95.toByte(), 0x03,    //     Report Count (3)
+        0x81.toByte(), 0x06,    //     Input (Data, Var, Rel)
+        0xC0.toByte(),          //   End Collection
+        0xC0.toByte(),          // End Collection
+    )
+
+    private val _state = MutableStateFlow(HidState())
+    val state: StateFlow<HidState> = _state.asStateFlow()
+
+    private val executor = Executors.newSingleThreadExecutor()
+    private var appContext: Context? = null
+    private var adapter: BluetoothAdapter? = null
+    private var hid: BluetoothHidDevice? = null
+    private var host: BluetoothDevice? = null
+    private var requestingProxy = false
+
+    fun hasConnectPermission(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /** Idempotent: kann beliebig oft aufgerufen werden (z. B. in onResume). */
+    @Synchronized
+    fun init(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        adapter = app.getSystemService(BluetoothManager::class.java)?.adapter
+        val ad = adapter
+        if (ad == null) {
+            _state.update { it.copy(error = "Dieses Gerät hat kein Bluetooth") }
+            return
+        }
+        if (!hasConnectPermission(app)) {
+            _state.update { it.copy(bluetoothOn = false, error = "Bluetooth-Berechtigung fehlt") }
+            return
+        }
+        val on = ad.isEnabled
+        _state.update { it.copy(bluetoothOn = on, error = if (on) null else "Bluetooth ist ausgeschaltet") }
+        if (!on || hid != null || requestingProxy) return
+
+        requestingProxy = true
+        val ok = ad.getProfileProxy(app, profileListener, BluetoothProfile.HID_DEVICE)
+        if (!ok) {
+            requestingProxy = false
+            _state.update { it.copy(error = "Bluetooth-HID wird von diesem Gerät nicht unterstützt") }
+        }
+    }
+
+    private val profileListener = object : BluetoothProfile.ServiceListener {
+        override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+            if (profile != BluetoothProfile.HID_DEVICE) return
+            requestingProxy = false
+            val device = proxy as BluetoothHidDevice
+            hid = device
+            val sdp = BluetoothHidDeviceAppSdpSettings(
+                "Mouse Jiggler",
+                "Bluetooth-Maus",
+                "rknal",
+                BluetoothHidDevice.SUBCLASS1_MOUSE,
+                DESCRIPTOR,
+            )
+            val started = device.registerApp(sdp, null, null, executor, hidCallback)
+            if (!started) {
+                _state.update { it.copy(error = "Registrierung als Maus fehlgeschlagen") }
+            }
+        }
+
+        override fun onServiceDisconnected(profile: Int) {
+            if (profile != BluetoothProfile.HID_DEVICE) return
+            hid = null
+            host = null
+            requestingProxy = false
+            _state.update { it.copy(registered = false, hostName = null, hostAddress = null, connecting = false) }
+        }
+    }
+
+    private val hidCallback = object : BluetoothHidDevice.Callback() {
+        override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
+            _state.update { it.copy(registered = registered, error = if (registered) null else it.error) }
+            if (registered) reconnectLastHost()
+        }
+
+        override fun onConnectionStateChanged(device: BluetoothDevice?, state: Int) {
+            if (device == null) return
+            when (state) {
+                BluetoothProfile.STATE_CONNECTED -> {
+                    host = device
+                    rememberHost(device)
+                    _state.update {
+                        it.copy(hostName = nameOf(device), hostAddress = device.address, connecting = false, error = null)
+                    }
+                }
+                BluetoothProfile.STATE_CONNECTING -> {
+                    _state.update { it.copy(hostName = nameOf(device), connecting = true) }
+                }
+                BluetoothProfile.STATE_DISCONNECTED, BluetoothProfile.STATE_DISCONNECTING -> {
+                    if (device.address == host?.address || device.address == _state.value.hostAddress) {
+                        host = null
+                        _state.update { it.copy(hostName = null, hostAddress = null, connecting = false) }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Verbindet sich mit einem bereits gekoppelten Gerät (z. B. dem PC). */
+    fun connect(device: BluetoothDevice): Boolean {
+        val h = hid ?: return false
+        if (!_state.value.registered) return false
+        _state.update { it.copy(hostName = nameOf(device), connecting = true, error = null) }
+        val ok = h.connect(device)
+        if (!ok) _state.update { it.copy(connecting = false, error = "Verbindung konnte nicht gestartet werden") }
+        return ok
+    }
+
+    fun disconnect() {
+        val h = hid ?: return
+        host?.let { h.disconnect(it) }
+    }
+
+    /** Sendet einen Maus-Bericht. Gibt false zurück, wenn kein Host verbunden ist oder das Senden scheitert. */
+    fun sendMouse(buttons: Int, dx: Int, dy: Int, wheel: Int): Boolean {
+        val h = hid ?: return false
+        val target = host ?: return false
+        val report = byteArrayOf(
+            buttons.toByte(),
+            dx.coerceIn(-127, 127).toByte(),
+            dy.coerceIn(-127, 127).toByte(),
+            wheel.coerceIn(-127, 127).toByte(),
+        )
+        return try {
+            h.sendReport(target, 0, report)
+        } catch (e: SecurityException) {
+            false
+        }
+    }
+
+    fun bondedDevices(): List<BluetoothDevice> {
+        val ctx = appContext ?: return emptyList()
+        if (!hasConnectPermission(ctx)) return emptyList()
+        return try {
+            adapter?.bondedDevices?.sortedBy { nameOf(it).lowercase() } ?: emptyList()
+        } catch (e: SecurityException) {
+            emptyList()
+        }
+    }
+
+    private fun reconnectLastHost() {
+        val ctx = appContext ?: return
+        val last = ctx.getSharedPreferences("hid", Context.MODE_PRIVATE).getString("last_host", null) ?: return
+        val device = bondedDevices().firstOrNull { it.address == last } ?: return
+        if (_state.value.hostAddress == null) connect(device)
+    }
+
+    private fun rememberHost(device: BluetoothDevice) {
+        appContext?.getSharedPreferences("hid", Context.MODE_PRIVATE)
+            ?.edit()?.putString("last_host", device.address)?.apply()
+    }
+
+    private fun nameOf(device: BluetoothDevice): String =
+        try { device.name ?: device.address } catch (e: SecurityException) { device.address }
+}
