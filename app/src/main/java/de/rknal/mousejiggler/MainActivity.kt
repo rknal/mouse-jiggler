@@ -222,8 +222,15 @@ private fun MainScreen(resumeTick: Int) {
                 ) { Text("Berechtigung erteilen") }
             }
 
+            if (!hid.registered && hid.error == null) {
+                Text(
+                    "Warte, bis oben „Bereit“ steht, bevor du am PC koppelst – sonst erkennt Windows das Handy nur als Telefon.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             Text(
-                "Neuer Computer: Handy sichtbar machen und am PC unter Bluetooth „Mouse Jiggler“ koppeln. " +
+                "Neuer Computer: Alte Kopplung am PC und Handy löschen, hier „Sichtbar machen“ tippen und das Handy am PC neu koppeln. " +
                     "Bereits gekoppelte Geräte kannst du unten antippen.",
                 style = MaterialTheme.typography.bodySmall,
             )

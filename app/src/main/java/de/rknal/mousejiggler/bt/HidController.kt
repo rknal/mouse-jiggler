@@ -83,6 +83,9 @@ object HidController {
     private var hid: BluetoothHidDevice? = null
     private var host: BluetoothDevice? = null
     private var requestingProxy = false
+    private var autoRegister = true
+    private var reconnectAttempts = 0
+    private var manualDisconnect = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private fun log(msg: String) {
@@ -218,7 +221,16 @@ object HidController {
                     else "Maus-Profil nicht aktiv – evtl. blockiert eine andere Bluetooth-App oder das Gerät unterstützt es nicht",
                 )
             }
-            if (registered) reconnectLastHost()
+            if (registered) {
+                reconnectLastHost()
+            } else {
+                // Registrierung verloren (z. B. Bluetooth aus/an): nach kurzer Pause neu anmelden
+                val dev = hid
+                if (dev != null && autoRegister) {
+                    log("Registrierung verloren – melde neu an")
+                    mainHandler.postDelayed({ if (hid === dev && !_state.value.registered) registerWith(dev, 0) }, 1500)
+                }
+            }
         }
 
         override fun onConnectionStateChanged(device: BluetoothDevice?, state: Int) {
@@ -227,6 +239,8 @@ object HidController {
             when (state) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     host = device
+                    reconnectAttempts = 0
+                    manualDisconnect = false
                     rememberHost(device)
                     _state.update {
                         it.copy(hostName = nameOf(device), hostAddress = device.address, connecting = false, error = null)
@@ -237,16 +251,31 @@ object HidController {
                 }
                 BluetoothProfile.STATE_DISCONNECTED, BluetoothProfile.STATE_DISCONNECTING -> {
                     if (device.address == host?.address || device.address == _state.value.hostAddress) {
+                        val lost = device
                         host = null
                         _state.update { it.copy(hostName = null, hostAddress = null, connecting = false) }
+                        scheduleReconnect(lost)
                     }
                 }
             }
         }
     }
 
+    /** Versucht nach einem Verbindungsabbruch bis zu 5-mal (alle 10 s), den PC wieder zu erreichen. */
+    private fun scheduleReconnect(device: BluetoothDevice) {
+        if (!_state.value.registered || reconnectAttempts >= 5 || manualDisconnect) return
+        reconnectAttempts++
+        mainHandler.postDelayed({
+            if (_state.value.registered && _state.value.hostAddress == null && !_state.value.connecting) {
+                log("Wiederverbinden (Versuch $reconnectAttempts)")
+                connect(device)
+            }
+        }, 10_000)
+    }
+
     /** Verbindet sich mit einem bereits gekoppelten Gerät (z. B. dem PC). */
     fun connect(device: BluetoothDevice): Boolean {
+        manualDisconnect = false
         val h = hid ?: return false
         if (!_state.value.registered) return false
         _state.update { it.copy(hostName = nameOf(device), connecting = true, error = null) }
@@ -257,6 +286,7 @@ object HidController {
     }
 
     fun disconnect() {
+        manualDisconnect = true
         val h = hid ?: return
         host?.let { h.disconnect(it) }
     }

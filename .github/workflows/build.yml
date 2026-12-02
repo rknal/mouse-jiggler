@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,3 +29,13 @@ jobs:
         with:
           name: mouse-jiggler-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Release mit APK veröffentlichen
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk MouseJiggler.apk
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest MouseJiggler.apk --title "Mouse Jiggler (neuester Build)" \
+            --notes "Automatisch gebaute Debug-APK vom Commit ${GITHUB_SHA::7}" --target "$GITHUB_SHA"
