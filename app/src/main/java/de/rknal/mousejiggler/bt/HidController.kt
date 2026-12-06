@@ -43,36 +43,54 @@ data class HidState(
 @SuppressLint("MissingPermission")
 object HidController {
 
-    // Maus mit 3 Tasten, relativer X/Y-Bewegung und Scrollrad. Bericht: [Tasten, dx, dy, wheel]
-    private val DESCRIPTOR = byteArrayOf(
-        0x05, 0x01,             // Usage Page (Generic Desktop)
-        0x09, 0x02,             // Usage (Mouse)
-        0xA1.toByte(), 0x01,    // Collection (Application)
-        0x09, 0x01,             //   Usage (Pointer)
-        0xA1.toByte(), 0x00,    //   Collection (Physical)
-        0x05, 0x09,             //     Usage Page (Buttons)
-        0x19, 0x01,             //     Usage Minimum (1)
-        0x29, 0x03,             //     Usage Maximum (3)
-        0x15, 0x00,             //     Logical Minimum (0)
-        0x25, 0x01,             //     Logical Maximum (1)
-        0x95.toByte(), 0x03,    //     Report Count (3)
-        0x75, 0x01,             //     Report Size (1)
-        0x81.toByte(), 0x02,    //     Input (Data, Var, Abs)
-        0x95.toByte(), 0x01,    //     Report Count (1)
-        0x75, 0x05,             //     Report Size (5)
-        0x81.toByte(), 0x03,    //     Input (Const) - Padding
-        0x05, 0x01,             //     Usage Page (Generic Desktop)
-        0x09, 0x30,             //     Usage (X)
-        0x09, 0x31,             //     Usage (Y)
-        0x09, 0x38,             //     Usage (Wheel)
-        0x15, 0x81.toByte(),    //     Logical Minimum (-127)
-        0x25, 0x7F,             //     Logical Maximum (127)
-        0x75, 0x08,             //     Report Size (8)
-        0x95.toByte(), 0x03,    //     Report Count (3)
-        0x81.toByte(), 0x06,    //     Input (Data, Var, Rel)
-        0xC0.toByte(),          //   End Collection
-        0xC0.toByte(),          // End Collection
+    private fun b(vararg v: Int) = ByteArray(v.size) { v[it].toByte() }
+
+    private val MOUSE_BODY = intArrayOf(
+        0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00,
+        0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01,
+        0x95, 0x03, 0x75, 0x01, 0x81, 0x02,
+        0x95, 0x01, 0x75, 0x05, 0x81, 0x03,
+        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38,
+        0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x03, 0x81, 0x06,
+        0xC0, 0xC0,
     )
+
+    private val KEYBOARD_BODY = intArrayOf(
+        0x09, 0x06, 0xA1, 0x01,
+        0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01,
+        0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+        0x95, 0x01, 0x75, 0x08, 0x81, 0x01,
+        0x95, 0x05, 0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02,
+        0x95, 0x01, 0x75, 0x03, 0x91, 0x01,
+        0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00,
+        0xC0,
+    )
+
+    /** Kompatibilitätsmodi: 0 = Maus pur, 1 = Maus mit Report-ID, 2 = Tastatur + Maus (Combo). */
+    val MODES = listOf("Standard (Maus)", "Maus mit Report-ID", "Combo (Tastatur + Maus)")
+
+    private fun descriptorFor(mode: Int): ByteArray = when (mode) {
+        1 -> b(0x05, 0x01) + b(*MOUSE_BODY.sliceArray(0..3)) + b(0x85, 0x01) + b(*MOUSE_BODY.sliceArray(4 until MOUSE_BODY.size))
+        2 -> b(0x05, 0x01) + b(*KEYBOARD_BODY.sliceArray(0..3)) + b(0x85, 0x01) + b(*KEYBOARD_BODY.sliceArray(4 until KEYBOARD_BODY.size)) +
+            b(0x05, 0x01) + b(*MOUSE_BODY.sliceArray(0..3)) + b(0x85, 0x02) + b(*MOUSE_BODY.sliceArray(4 until MOUSE_BODY.size))
+        else -> b(0x05, 0x01) + b(*MOUSE_BODY)
+    }
+
+    private fun subclassFor(mode: Int): Byte =
+        if (mode == 2) BluetoothHidDevice.SUBCLASS1_COMBO else BluetoothHidDevice.SUBCLASS1_MOUSE
+
+    private fun reportIdFor(mode: Int): Int = when (mode) { 1 -> 1; 2 -> 2; else -> 0 }
+
+    fun mode(context: Context): Int =
+        context.applicationContext.getSharedPreferences("hid", Context.MODE_PRIVATE).getInt("mode", 0)
+
+    /** Wechselt den Kompatibilitätsmodus und meldet die Maus neu an. */
+    fun setMode(context: Context, mode: Int) {
+        context.applicationContext.getSharedPreferences("hid", Context.MODE_PRIVATE)
+            .edit().putInt("mode", mode).apply()
+        log("Modus: ${MODES[mode]}")
+        reinit(context)
+    }
 
     private val _state = MutableStateFlow(HidState())
     val state: StateFlow<HidState> = _state.asStateFlow()
@@ -164,8 +182,8 @@ object HidController {
             "Mouse Jiggler",
             "Bluetooth-Maus",
             "rknal",
-            BluetoothHidDevice.SUBCLASS1_MOUSE,
-            DESCRIPTOR,
+            subclassFor(mode(ctx)),
+            descriptorFor(mode(ctx)),
         )
         val qos = if (variant == 1) null else BluetoothHidDeviceAppQosSettings(
             BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT,
@@ -295,6 +313,7 @@ object HidController {
     fun sendMouse(buttons: Int, dx: Int, dy: Int, wheel: Int): Boolean {
         val h = hid ?: return false
         val target = host ?: return false
+        val modeNow = appContext?.let { mode(it) } ?: 0
         val report = byteArrayOf(
             buttons.toByte(),
             dx.coerceIn(-127, 127).toByte(),
@@ -302,7 +321,7 @@ object HidController {
             wheel.coerceIn(-127, 127).toByte(),
         )
         return try {
-            h.sendReport(target, 0, report)
+            h.sendReport(target, reportIdFor(modeNow), report)
         } catch (e: SecurityException) {
             false
         }

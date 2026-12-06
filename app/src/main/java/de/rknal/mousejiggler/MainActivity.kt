@@ -253,6 +253,26 @@ private fun MainScreen(resumeTick: Int) {
                 ) { Text("Trennen") }
             }
 
+            Text("Kompatibilität (falls Windows nur „Telefon“ zeigt)", style = MaterialTheme.typography.titleSmall)
+            var modeSel by remember(refresh) { mutableIntStateOf(HidController.mode(ctx)) }
+            HidController.MODES.forEachIndexed { i, label ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        modeSel = i
+                        HidController.setMode(ctx, i)
+                        Toast.makeText(ctx, "Modus gewechselt – Kopplung am PC und Handy löschen und neu koppeln", Toast.LENGTH_LONG).show()
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = modeSel == i, onClick = null)
+                    Text(label, modifier = Modifier.padding(start = 8.dp))
+                }
+            }
+            Text(
+                "Nach jedem Moduswechsel: Handy am PC entfernen, am Handy den PC vergessen, auf „Bereit“ warten, neu koppeln.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+
             Text("Gekoppelte Geräte", style = MaterialTheme.typography.titleSmall)
             if (devices.isEmpty()) {
                 Text("Keine gekoppelten Geräte gefunden.", style = MaterialTheme.typography.bodySmall)
