@@ -147,7 +147,7 @@ private fun MainScreen(resumeTick: Int) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("Mouse Jiggler", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text("Utility", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
 
         // ------------------------------------------------ Start / Stop
         Card(

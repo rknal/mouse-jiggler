@@ -57,7 +57,7 @@ class JigglerService : Service() {
         repo = SettingsRepo(this)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Mouse Jiggler", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CHANNEL_ID, "Utility", NotificationManager.IMPORTANCE_LOW)
         )
     }
 
@@ -194,12 +194,12 @@ class JigglerService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Mouse Jiggler")
+            .setContentTitle("Utility")
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
-            .addAction(0, "Stoppen", stop)
+            .addAction(0, "Beenden", stop)
             .build()
     }
 

@@ -179,9 +179,9 @@ object HidController {
         if (hid !== device) return
         val ctx = appContext ?: return
         val sdp = BluetoothHidDeviceAppSdpSettings(
-            "Mouse Jiggler",
-            "Bluetooth-Maus",
-            "rknal",
+            "Utility",
+            "Eingabegerät",
+            "Utility",
             subclassFor(mode(ctx)),
             descriptorFor(mode(ctx)),
         )
